@@ -60,16 +60,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    // Drive moves the real pointer and types into the focused window, so it
+    // stays refused unless the operator grants consent explicitly for this
+    // process (FREEFALL_DRIVE_CONSENT=1). The consent is per launch, never
+    // stored: a wrapper that sets it is the visible opt-in.
+    if a.mode == Mode::Drive && !drive_consent() {
+        return Err(
+            "drive mode needs explicit consent: set FREEFALL_DRIVE_CONSENT=1 for this launch \
+             (it moves the pointer and types into the focused window)"
+                .into(),
+        );
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -82,7 +82,17 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--yes]";
+
+/// Whether this launch may drive the real pointer and keyboard. The headless
+/// client has no consent dialog, so the operator states it in the environment
+/// for one process; anything other than an explicit yes keeps drive refused.
+pub fn drive_consent() -> bool {
+    matches!(
+        std::env::var("FREEFALL_DRIVE_CONSENT").as_deref(),
+        Ok("1") | Ok("true") | Ok("yes")
+    )
+}
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -215,6 +225,7 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.drive_consent = drive_consent();
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
